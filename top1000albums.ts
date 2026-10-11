@@ -61,10 +61,11 @@ function main(workbook: ExcelScript.Workbook) {
 
   // =================== INTERFACES ===================
 
-  // Tipo de álbum. Un álbum es un LP normal salvo que su título lleve una etiqueta
-  // de tipo ([OST], [LIVE], [SINGLE]). Los tipos especiales se listan en algunas
-  // tablas pero NO cuentan para estadísticas, gráficos ni rankings.
-  type AlbumTipo = 'LP' | 'OST' | 'LIVE' | 'SINGLE' | 'EP';
+  // Tipo de álbum. Un álbum es un LP normal salvo que su título lleve cualquier
+  // etiqueta entre corchetes ([EP], [LIVE], [SINGLE], [MIXTAPE]...), que lo marca
+  // como OTRO. Los OTRO se listan en algunas tablas pero NO cuentan para
+  // estadísticas, gráficos ni rankings.
+  type AlbumTipo = 'LP' | 'OTRO';
 
   interface AlbumInfo {
     titulo: string;
@@ -231,25 +232,17 @@ function main(workbook: ExcelScript.Workbook) {
 
   // =================== TIPO DE ÁLBUM ===================
   //
-  // Un ÚNICO sitio define qué etiquetas marcan un álbum como "especial".
-  // Para añadir un tipo nuevo: añade su valor a AlbumTipo y su etiqueta aquí.
+  // Cualquier texto entre corchetes en el nombre del álbum lo marca como OTRO
+  // (no hace falta registrar etiquetas: [EP], [LIVE], [LO QUE SEA]...).
   //   - detectarTipo(): deduce el tipo a partir del nombre del álbum.
   //   - contabiliza():  true solo para LP → decide qué álbumes entran en
-  //                     estadísticas, gráficos y rankings. Los especiales
-  //                     (OST/LIVE/SINGLE) se listan pero no se computan.
+  //                     estadísticas, gráficos y rankings. Los OTRO se
+  //                     listan pero no se computan.
 
-  const TIPO_TAGS: { tag: string; tipo: AlbumTipo }[] = [
-    { tag: '[OST]', tipo: 'OST' },
-    { tag: '[LIVE]', tipo: 'LIVE' },
-    { tag: '[SINGLE]', tipo: 'SINGLE' },
-    { tag: '[EP]', tipo: 'EP' },
-  ];
+  const RE_ETIQUETA_TIPO = /\[[^\]]+\]/;
 
   function detectarTipo(album: string): AlbumTipo {
-    for (const { tag, tipo } of TIPO_TAGS) {
-      if (album.includes(tag)) return tipo;
-    }
-    return 'LP';
+    return RE_ETIQUETA_TIPO.test(album) ? 'OTRO' : 'LP';
   }
 
   // ¿Este álbum cuenta para estadísticas, gráficos y rankings? Solo los LP.
@@ -1142,7 +1135,7 @@ function main(workbook: ExcelScript.Workbook) {
 
   const nRows: number = 25;
 
-  // Tabla 1: top 25 sin repetir artistas y solo LP (excluye OST/LIVE/SINGLE)
+  // Tabla 1: top 25 sin repetir artistas y solo LP (excluye los que llevan [etiqueta])
   const rankingSinRepetir: AlbumInfo[] = albums
     .filter(a => contabiliza(a))
     .filter((album, index, arr) => index === arr.findIndex(a => a.artista === album.artista))
@@ -1152,7 +1145,7 @@ function main(workbook: ExcelScript.Workbook) {
   renderRankingTable(
     tablasTopSheet,
     rankingSinRepetir,
-    'TOP 25 (sin repetir artistas y sin incluir OSTs, LIVEs y SINGLEs)',
+    'TOP 25 (sin repetir artistas y solo LPs)',
     top20StartRow,
     columnaRanking,
     getRankingColor,
@@ -1419,7 +1412,7 @@ function main(workbook: ExcelScript.Workbook) {
 
   // =================== ÁLBUMES COMPUTABLES (solo LP) ===================
   // Fuente única para todo lo que "cuenta": la hoja Resumen y los Gráficos usan
-  // estas versiones filtradas para que OST/LIVE/SINGLE no entren en los cálculos.
+  // estas versiones filtradas para que los OTRO ([EP], [LIVE]...) no entren en los cálculos.
   // (La tabla principal, los TOP por género y la "TOP 25 sin reglas" siguen
   //  mostrando TODOS los álbumes, incluidos los especiales.)
   const albumsComp: AlbumInfo[] = albums.filter(a => contabiliza(a));
@@ -1673,7 +1666,7 @@ function main(workbook: ExcelScript.Workbook) {
   );
 
   // =================== TABLA RESUMEN: ESTADÍSTICAS GLOBALES ===================
-  // Recibe SOLO los álbumes computables (LP): OST/LIVE/SINGLE no cuentan aquí.
+  // Recibe SOLO los álbumes computables (LP): los OTRO no cuentan aquí.
 
   function renderResumen(
     albums: AlbumInfo[],
@@ -2111,11 +2104,80 @@ function main(workbook: ExcelScript.Workbook) {
   }
   renderResumen(albumsComp, todasLasNotasComp, generosPadreMapComp);
 
+  // =================== TABLA RESUMEN: ÁLBUMES POR TIPO ===================
+  // A la derecha del resumen global. Cuenta TODOS los álbumes (LP y OTRO);
+  // los OTRO se desglosan por su etiqueta ([EP], [LIVE]...).
+
+  function renderTiposAlbum(albums: AlbumInfo[]) {
+    if (albums.length === 0) return;
+    const tiposCol = 3; // columna D (deja C de separación con el resumen global)
+    const tiposStartRow = 0;
+
+    const numLP = albums.filter(a => a.tipo === 'LP').length;
+    const numOtro = albums.length - numLP;
+    const porEtiqueta: { [etiqueta: string]: number } = {};
+    for (const a of albums) {
+      if (a.tipo !== 'OTRO') continue;
+      const etiqueta = a.album.match(RE_ETIQUETA_TIPO)[0].toUpperCase();
+      porEtiqueta[etiqueta] = (porEtiqueta[etiqueta] || 0) + 1;
+    }
+    const etiquetas = Object.keys(porEtiqueta).sort((a, b) => porEtiqueta[b] - porEtiqueta[a]);
+
+    const pct = (n: number) => `${Math.round(n / albums.length * 1000) / 10}%`;
+    const filas: (string | number)[][] = [
+      ['LP', numLP, pct(numLP)],
+      ['OTRO', numOtro, pct(numOtro)],
+      ...etiquetas.map(e => [`   ${e}`, porEtiqueta[e], pct(porEtiqueta[e])]),
+      ['Total', albums.length, '100%'],
+    ];
+    const numColsTipos = 3;
+
+    // Título
+    const tituloRange = resumenSheet.getRangeByIndexes(tiposStartRow, tiposCol, 1, numColsTipos);
+    tituloRange.merge();
+    resumenSheet.getCell(tiposStartRow, tiposCol).setValue('ÁLBUMES POR TIPO');
+    tituloRange.getFormat().getFont().setBold(true);
+    tituloRange.getFormat().getFont().setSize(13);
+    tituloRange.getFormat().getFill().setColor('#1A252F');
+    tituloRange.getFormat().getFont().setColor('#FFFFFF');
+    tituloRange.getFormat().setHorizontalAlignment(ExcelScript.HorizontalAlignment.center);
+
+    // Cabeceras
+    const headerRange = resumenSheet.getRangeByIndexes(tiposStartRow + 1, tiposCol, 1, numColsTipos);
+    headerRange.setValues([['Tipo', 'Álbumes', '%']]);
+    headerRange.getFormat().getFont().setBold(true);
+    headerRange.getFormat().getFill().setColor('#2C3E50');
+    headerRange.getFormat().getFont().setColor('#FFFFFF');
+    headerRange.getFormat().setHorizontalAlignment(ExcelScript.HorizontalAlignment.center);
+
+    // Datos
+    const dataStartRow = tiposStartRow + 2;
+    resumenSheet.getRangeByIndexes(dataStartRow, tiposCol, filas.length, numColsTipos).setValues(filas);
+    resumenSheet.getRangeByIndexes(dataStartRow, tiposCol + 1, filas.length, 2)
+      .getFormat().setHorizontalAlignment(ExcelScript.HorizontalAlignment.center);
+
+    for (let i = 0; i < filas.length; i++) {
+      const filaRange = resumenSheet.getRangeByIndexes(dataStartRow + i, tiposCol, 1, numColsTipos);
+      filaRange.getFormat().getFill().setColor(i % 2 === 0 ? '#F5F5F5' : '#FFFFFF');
+      const esDesglose = filas[i][0].toString().startsWith(' ');
+      if (esDesglose) {
+        filaRange.getFormat().getFont().setItalic(true);
+        filaRange.getFormat().getFont().setColor('#7F8C8D');
+      } else {
+        resumenSheet.getCell(dataStartRow + i, tiposCol).getFormat().getFont().setBold(true);
+      }
+    }
+
+    resumenSheet.getRangeByIndexes(tiposStartRow + 1, tiposCol, filas.length + 1, numColsTipos)
+      .getFormat().autofitColumns();
+  }
+  renderTiposAlbum(albums);
+
   // =================== GRÁFICOS (hoja "Graficos") ===================
   // Esta hoja se regenera COMPLETA en cada ejecución: se borran todos los
   // gráficos y el contenido previo, se reescriben las tablas de datos auxiliares
   // (en una zona alejada a la derecha) y se vuelven a crear todos los charts.
-  // Recibe SOLO los álbumes computables (LP): OST/LIVE/SINGLE no entran en los gráficos.
+  // Recibe SOLO los álbumes computables (LP): los OTRO no entran en los gráficos.
   function renderGraficos(
     albums: AlbumInfo[],
     todasLasNotas: number[],
