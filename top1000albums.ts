@@ -250,6 +250,12 @@ function main(workbook: ExcelScript.Workbook) {
     return album.tipo === 'LP';
   }
 
+  // Etiqueta de tipo de un álbum OTRO, normalizada ("[ep]" → "[EP]"). '' si es LP.
+  function etiquetaTipo(album: AlbumInfo): string {
+    const m = album.album.match(RE_ETIQUETA_TIPO);
+    return m ? m[0].toUpperCase() : '';
+  }
+
   // =================== COLUMN DEFINITIONS ===================
   //
   // This is the ONLY place you need to touch to add a new column.
@@ -1288,8 +1294,43 @@ function main(workbook: ExcelScript.Workbook) {
     return rounded
   }
 
-  const filaInicioGeneros: number = top20StartRow + nRows + 3 + nRows + 3 + 3;
-  // (la primera tabla ocupa nRows+3 filas, la segunda otras nRows+3, +3 de margen)
+  // Tablas 3..N: un TOP por cada tipo OTRO ([EP], [LIVE]...), debajo de "sin reglas".
+  // Sin reglas (artistas repetidos permitidos), 3rd EYE SCORE desc, máximo nRows.
+  // Los tipos se ordenan por nº de álbumes desc (igual que "ÁLBUMES POR TIPO" en Resumen).
+  // Cada tabla ocupa título(1) + cabecera(1) + datos(n) + 1 fila de margen.
+  let filaSiguienteTop: number = top20StartRow + (nRows + 3) * 2;
+
+  const albumsPorTipo: { [etiqueta: string]: AlbumInfo[] } = {};
+  for (const album of albums) {
+    if (contabiliza(album)) continue;
+    const etiqueta = etiquetaTipo(album);
+    if (!albumsPorTipo[etiqueta]) albumsPorTipo[etiqueta] = [];
+    albumsPorTipo[etiqueta].push(album);
+  }
+  const etiquetasTipo = Object.keys(albumsPorTipo)
+    .sort((a, b) => albumsPorTipo[b].length - albumsPorTipo[a].length);
+
+  for (const etiqueta of etiquetasTipo) {
+    const rankingTipo: AlbumInfo[] = albumsPorTipo[etiqueta]
+      .slice()
+      .sort((a, b) => b.thirdEyeScore - a.thirdEyeScore)
+      .slice(0, nRows);
+
+    renderRankingTable(
+      tablasTopSheet,
+      rankingTipo,
+      `TOP ${etiqueta} (${albumsPorTipo[etiqueta].length} álbumes)`,
+      filaSiguienteTop,
+      columnaRanking,
+      getRankingColor,
+      getColorForScore,
+    );
+
+    filaSiguienteTop += rankingTipo.length + 3;
+  }
+
+  // +3 de margen antes de las tablas por subgénero
+  const filaInicioGeneros: number = filaSiguienteTop + 3;
 
   renderTablasPorGenero(
     tablasTopSheet,
@@ -1413,8 +1454,8 @@ function main(workbook: ExcelScript.Workbook) {
   // =================== ÁLBUMES COMPUTABLES (solo LP) ===================
   // Fuente única para todo lo que "cuenta": la hoja Resumen y los Gráficos usan
   // estas versiones filtradas para que los OTRO ([EP], [LIVE]...) no entren en los cálculos.
-  // (La tabla principal, los TOP por género y la "TOP 25 sin reglas" siguen
-  //  mostrando TODOS los álbumes, incluidos los especiales.)
+  // (La tabla principal, los TOP por género, la "TOP 25 sin reglas" y los TOP
+  //  por tipo siguen mostrando TODOS los álbumes, incluidos los especiales.)
   const albumsComp: AlbumInfo[] = albums.filter(a => contabiliza(a));
   const todasLasNotasComp: number[] = albumsComp.flatMap(a => a.notaCancionesFull);
   const generosPadreMapComp: { [parent: string]: AlbumInfo[] } = {};
@@ -2118,7 +2159,7 @@ function main(workbook: ExcelScript.Workbook) {
     const porEtiqueta: { [etiqueta: string]: number } = {};
     for (const a of albums) {
       if (a.tipo !== 'OTRO') continue;
-      const etiqueta = a.album.match(RE_ETIQUETA_TIPO)[0].toUpperCase();
+      const etiqueta = etiquetaTipo(a);
       porEtiqueta[etiqueta] = (porEtiqueta[etiqueta] || 0) + 1;
     }
     const etiquetas = Object.keys(porEtiqueta).sort((a, b) => porEtiqueta[b] - porEtiqueta[a]);
